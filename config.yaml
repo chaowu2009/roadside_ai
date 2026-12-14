@@ -1,0 +1,13 @@
+camera: /dev/video0
+width: 1280
+height: 800
+camera_fps: 100
+record_fps: 30
+image_size: 320
+confidence: 0.15
+save_interval: 2
+segment_seconds: 180
+min_free_gb: 5
+max_data_gb: 40
+# Empty list saves all COCO classes during prototype testing.
+classes: []
