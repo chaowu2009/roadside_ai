@@ -9,6 +9,10 @@ from threading import Event, Thread
 from urllib.request import Request, urlopen
 from unittest.mock import Mock, patch
 
+import cv2
+import numpy as np
+
+import render_google_map_video
 from render_google_map_video import read_records
 from run_with_server import (
     DetectorController,
@@ -75,6 +79,53 @@ class BatchFolderTests(unittest.TestCase):
                 "earlier.jpg", "later.jpg"
             ])
             self.assertEqual(rows[0]["_batch_folder"], str(batch_b))
+
+
+class VideoRenderingTests(unittest.TestCase):
+    def render_batch(self, temp_dir, gps_values):
+        batch = Path(temp_dir) / "batch"
+        batch.mkdir()
+        with (batch / "live_detections.csv").open("w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["capture_time_est", "picture", "latitude", "longitude"])
+            for index, (latitude, longitude) in enumerate(gps_values):
+                name = f"{index}.jpg"
+                self.assertTrue(cv2.imwrite(str(batch / name), np.zeros((20, 20, 3), dtype=np.uint8)))
+                writer.writerow([f"2026-12-15T12:00:0{index}-05:00", name, latitude, longitude])
+
+        def encode(command, check):
+            self.assertTrue(check)
+            self.assertEqual(len(list(Path(command[-1]).parent.glob("*.png"))), len(gps_values))
+            Path(command[-1]).write_bytes(b"video")
+
+        with (
+            patch("sys.argv", ["render_google_map_video.py", "--batch-folder", str(batch)]),
+            patch("render_google_map_video.shutil.which", return_value="ffmpeg"),
+            patch("render_google_map_video.subprocess.run", side_effect=encode),
+            patch("render_google_map_video.load_key", return_value="key") as load_key,
+            patch("render_google_map_video.fetch_map", return_value=np.zeros((340, 340, 3), dtype=np.uint8)) as fetch_map,
+            patch("render_google_map_video.label", wraps=render_google_map_video.label) as label,
+        ):
+            render_google_map_video.main()
+
+        self.assertTrue((batch / "roadside-video-with-google-map.mp4").is_file())
+        return load_key, fetch_map, label
+
+    def test_video_without_gps_does_not_request_a_map(self):
+        with TemporaryDirectory() as temp_dir:
+            load_key, fetch_map, label = self.render_batch(temp_dir, [("", ""), ("", "")])
+        load_key.assert_not_called()
+        fetch_map.assert_not_called()
+        self.assertIn("GPS unavailable", [call.args[1] for call in label.call_args_list])
+
+    def test_mixed_gps_records_still_request_a_map(self):
+        with TemporaryDirectory() as temp_dir:
+            load_key, fetch_map, label = self.render_batch(
+                temp_dir, [("", ""), ("40.0", "-70.0")]
+            )
+        load_key.assert_called_once_with()
+        fetch_map.assert_called_once_with((40.0, -70.0), "key")
+        self.assertIn("GPS matched", [call.args[1] for call in label.call_args_list])
 
 
 class GPSReceiverTests(unittest.TestCase):

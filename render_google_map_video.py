@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the December 15 roadside demo with an automatically fetched map."""
+"""Render saved roadside pictures, with a map when GPS fixes are available."""
 
 import argparse
 import csv
@@ -99,7 +99,8 @@ def label(canvas, value, x, y, size=0.56, color=(230, 235, 240)):
 
 
 def render_frames(rows, street_map, center, directory):
-    center_x, center_y = world_pixel(center)
+    if center is not None:
+        center_x, center_y = world_pixel(center)
     track = []
     last_fix = None
 
@@ -119,7 +120,7 @@ def render_frames(rows, street_map, center, directory):
 
         fix = gps_point(row)
         color = (0, 200, 255)
-        status = "Waiting for first GPS fix"
+        status = "GPS unavailable" if center is None else "Waiting for first GPS fix"
         if fix is not None:
             last_fix = fix
             x, y = world_pixel(fix)
@@ -129,17 +130,18 @@ def render_frames(rows, street_map, center, directory):
         elif last_fix is not None:
             status = "Last known location"
 
-        inset = canvas[MAP_Y:MAP_Y + SIZE, MAP_X:MAP_X + SIZE]
-        inset[:] = street_map
-        # Reserve the bottom edge for the supplied map attribution.
-        overlay = inset[:-32].copy()
-        if len(track) > 1:
-            cv2.polylines(overlay, [np.asarray(track, dtype=np.int32)], False,
-                          (45, 120, 40), 2, cv2.LINE_AA)
-        if track:
-            cv2.circle(overlay, track[-1], 8, (30, 35, 40), -1, cv2.LINE_AA)
-            cv2.circle(overlay, track[-1], 6, color, -1, cv2.LINE_AA)
-        inset[:-32] = overlay
+        if street_map is not None:
+            inset = canvas[MAP_Y:MAP_Y + SIZE, MAP_X:MAP_X + SIZE]
+            inset[:] = street_map
+            # Reserve the bottom edge for the supplied map attribution.
+            overlay = inset[:-32].copy()
+            if len(track) > 1:
+                cv2.polylines(overlay, [np.asarray(track, dtype=np.int32)], False,
+                              (45, 120, 40), 2, cv2.LINE_AA)
+            if track:
+                cv2.circle(overlay, track[-1], 8, (30, 35, 40), -1, cv2.LINE_AA)
+                cv2.circle(overlay, track[-1], 6, color, -1, cv2.LINE_AA)
+            inset[:-32] = overlay
 
         label(canvas, "Vehicle location", MAP_X, 55, 0.85)
         label(canvas, "iPhone GPS fixes", MAP_X, 85)
@@ -156,7 +158,7 @@ def render_frames(rows, street_map, center, directory):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Create a map video from pictures in one or more save batches."
+        description="Create a video from pictures in one or more save batches."
     )
     parser.add_argument(
         "--batch-folder",
@@ -190,20 +192,20 @@ def main():
     if ffmpeg is None:
         raise SystemExit("Install FFmpeg with: sudo apt install ffmpeg")
 
-    key = load_key()
     rows = read_records(batch_folders)
     for row in rows:
         photo_path = Path(row["_batch_folder"]) / row["picture"]
         if not photo_path.is_file():
             raise SystemExit(f"Missing photo: {photo_path}")
     fixes = [point for row in rows if (point := gps_point(row)) is not None]
-    if not fixes:
-        raise SystemExit("The selected records have no GPS fixes.")
-    center = (
-        sum(lat for lat, _ in fixes) / len(fixes),
-        sum(lon for _, lon in fixes) / len(fixes),
-    )
-    street_map = fetch_map(center, key)
+    center = None
+    street_map = None
+    if fixes:
+        center = (
+            sum(lat for lat, _ in fixes) / len(fixes),
+            sum(lon for _, lon in fixes) / len(fixes),
+        )
+        street_map = fetch_map(center, load_key())
 
     with tempfile.TemporaryDirectory(prefix="roadside-map-", dir=output_folder) as temp:
         directory = Path(temp)

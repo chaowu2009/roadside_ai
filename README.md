@@ -85,7 +85,9 @@ a new batch folder for their generated pictures.
 
 To render a video from saved pictures, explicitly select one or more batch
 folders. The video is saved in the first selected folder by default; use
-`--output-folder` to choose another existing folder:
+`--output-folder` to choose another existing folder. When GPS fixes are
+available, the video includes a map and requires a Google Maps API key in
+`.env`. Without GPS fixes, the video is created without a map or API key:
 
 ```bash
 .venv/bin/python render_google_map_video.py \
