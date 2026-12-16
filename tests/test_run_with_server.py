@@ -153,16 +153,34 @@ class DetectorControllerTests(unittest.TestCase):
         )
 
         self.assertEqual(controller.mode, "object")
-        with patch(
-            "run_with_server.RoadsideDetector", return_value=roadside_model
-        ):
-            self.assertEqual(controller.select("roadside"), "roadside")
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "model").mkdir()
+            weights = root / "model" / "trash-detection-yolo11n.pt"
+            weights.touch()
+            with (
+                patch("run_with_server.ROOT", root),
+                patch("run_with_server.YOLO", return_value=roadside_model) as yolo,
+            ):
+                self.assertEqual(controller.select("roadside"), "roadside")
+                yolo.assert_called_once_with(str(weights), task="detect")
         controller.predict("frame")
         roadside_model.predict.assert_called_once_with("frame")
 
         with patch("run_with_server.YOLO", return_value=general_model):
             self.assertEqual(controller.select("object"), "object")
         self.assertEqual(controller.mode, "object")
+
+    def test_missing_roadside_weights_preserves_general_model(self):
+        general_model = Mock()
+        controller = DetectorController(general_model, {"image_size": 320})
+        with TemporaryDirectory() as temp_dir:
+            with patch("run_with_server.ROOT", Path(temp_dir)):
+                with self.assertRaisesRegex(FileNotFoundError, "weights missing"):
+                    controller.select("roadside")
+        self.assertEqual(controller.mode, "object")
+        controller.predict("frame")
+        general_model.predict.assert_called_once_with("frame")
 
     def test_rejects_unknown_detector_mode(self):
         controller = DetectorController(Mock(), {"image_size": 320})

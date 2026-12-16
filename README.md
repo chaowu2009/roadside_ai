@@ -19,13 +19,11 @@ Place the NCNN model selected by `image_size` in `config.yaml` at
 confidence and save interval in `config.yaml`. Stop any other program using the
 camera before starting.
 
-The installer fetches the [official YOLOv9 v0.1 runtime](https://github.com/WongKinYiu/yolov9/tree/v0.1)
-into `model/yolov9/` once and installs its Python dependencies for the
-roadside detector. It keeps the runtime locally for later service starts. The
-upstream runtime is GPL-3.0-licensed. To use roadside detection, also place
-`littercam-yolov9c.pt` at `model/littercam-yolov9c.pt`; the general detector
-works without this checkpoint. Only use a roadside `.pt` checkpoint you trust:
-PyTorch loads its serialized model object to run detection.
+The installer downloads the [YOLO11n trash detector](https://huggingface.co/Alope/trash-detection-yolo11n)
+once to `model/trash-detection-yolo11n.pt` and checks its SHA-256 hash. Later
+starts use the local file. The model is listed as AGPL-3.0; check its model
+card and dataset terms before use. Only load a `.pt` checkpoint you trust:
+PyTorch loads serialized model objects that can execute code.
 
 ```bash
 cd ~/roadside-ai
@@ -103,6 +101,6 @@ available. Files are not automatically deleted; monitor disk usage and back up
 anything important.
 
 General Object Detection uses a COCO model and is not trained specifically
-for litter. Roadside Detection uses the separate `littercam-yolov9c.pt`
-checkpoint. Short events can be missed between saved images, and camera and
+for litter. Roadside Detection uses the separate YOLO11n trash checkpoint.
+Short events can be missed between saved images, and camera and
 AI throughput depend on hardware. Check the preview and logs before field use.

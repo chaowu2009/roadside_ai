@@ -6,12 +6,10 @@ import json
 import logging
 import signal
 import socket
-import sys
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 from threading import Condition, Event, Lock, Thread
 
 import cv2
@@ -139,100 +137,6 @@ class GPSReceiver:
         }
 
 
-class RoadsidePrediction:
-    def __init__(self, image, names, xyxy, confidence, classes):
-        self.image = image
-        self.names = names
-        self.boxes = SimpleNamespace(xyxy=xyxy, conf=confidence, cls=classes)
-
-    def plot(self):
-        annotated = self.image.copy()
-        for box, score, class_id in zip(
-            self.boxes.xyxy.tolist(),
-            self.boxes.conf.tolist(),
-            self.boxes.cls.tolist(),
-        ):
-            x1, y1, x2, y2 = map(int, box)
-            label = f"{self.names[int(class_id)]} {score:.2f}"
-            cv2.rectangle(annotated, (x1, y1), (x2, y2), (0, 255, 0), 2)
-            cv2.putText(
-                annotated, label, (x1, max(15, y1 - 5)),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 2,
-            )
-        return annotated
-
-
-class RoadsideDetector:
-    def __init__(self, config):
-        source = ROOT / "model" / "yolov9"
-        weights = ROOT / "model" / "littercam-yolov9c.pt"
-        if not source.is_dir():
-            raise FileNotFoundError(
-                f"YOLOv9 runtime missing: {source}. Run install_service.sh first."
-            )
-        if not weights.is_file():
-            raise FileNotFoundError(f"Roadside detector weights missing: {weights}")
-        source_path = str(source.resolve())
-        if source_path not in sys.path:
-            sys.path.insert(0, source_path)
-
-        import torch
-        from utils.augmentations import letterbox
-        from utils.general import non_max_suppression, scale_boxes
-
-        self.torch = torch
-        self.letterbox = letterbox
-        self.non_max_suppression = non_max_suppression
-        self.scale_boxes = scale_boxes
-        # This local checkpoint serializes a model object, so only load trusted weights.
-        checkpoint = torch.load(
-            str(weights), map_location="cpu", weights_only=False
-        )
-        self.device = torch.device("cpu")
-        self.model = (
-            checkpoint.get("ema") or checkpoint["model"]
-        ).to(self.device).float().eval()
-        if isinstance(self.model.names, (list, tuple)):
-            self.model.names = dict(enumerate(self.model.names))
-        self.stride = max(int(self.model.stride.max()), 32)
-        self.names = self.model.names
-        self.image_size = int(config["image_size"])
-        self.confidence = float(config["confidence"])
-
-    def predict(self, frame, **_):
-        image = self.letterbox(
-            frame,
-            self.image_size,
-            stride=self.stride,
-            auto=True,
-        )[0]
-        image = image.transpose((2, 0, 1))[::-1]
-        image = self.torch.from_numpy(image.copy()).to(self.device)
-        image = image.float() / 255.0
-        image = image.unsqueeze(0)
-        with self.torch.inference_mode():
-            prediction = self.model(image)[0][1]
-            detections = self.non_max_suppression(
-                prediction,
-                self.confidence,
-                iou_thres=0.45,
-                max_det=300,
-            )[0]
-            if len(detections):
-                detections[:, :4] = self.scale_boxes(
-                    image.shape[2:], detections[:, :4], frame.shape
-                ).round()
-        if len(detections):
-            xyxy = detections[:, :4]
-            confidence = detections[:, 4]
-            classes = detections[:, 5]
-        else:
-            xyxy = self.torch.empty((0, 4))
-            confidence = self.torch.empty((0,))
-            classes = self.torch.empty((0,))
-        return [RoadsidePrediction(frame, self.names, xyxy, confidence, classes)]
-
-
 class DetectorController:
     def __init__(self, model, config):
         self._lock = Lock()
@@ -256,9 +160,14 @@ class DetectorController:
                         ROOT / "model"
                         / f"yolo11n_{int(self._config['image_size'])}_ncnn_model"
                     )
-                    model = YOLO(str(model_path), task="detect")
                 else:
-                    model = RoadsideDetector(self._config)
+                    model_path = ROOT / "model" / "trash-detection-yolo11n.pt"
+                    if not model_path.is_file():
+                        raise FileNotFoundError(
+                            f"Roadside detector weights missing: {model_path}. "
+                            "Run install_service.sh first."
+                        )
+                model = YOLO(str(model_path), task="detect")
                 self._model = model
                 self._mode = mode
             return self._mode
