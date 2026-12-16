@@ -1,21 +1,108 @@
-# Roadside AI V1.0
-Copy these files into your existing ~/roadside-ai directory (not a new nested directory). Existing virtualenv and NCNN models are required. Stop ai_benchmark.py first.
+# Roadside AI
 
-    cd ~/roadside-ai
-    source .venv/bin/activate
-    python roadside_ai.py
+The mobile-preview service captures camera frames, detects objects with the
+local YOLO11n model, and streams an annotated live view. It can receive iPhone
+GPS fixes over TCP. It does **not** record continuous video; detections are
+saved as pictures and CSV entries instead.
 
-Run for at least 4 minutes, then Ctrl+C. Check data/videos, data/detections and data/metadata. AVI/MJPEG is chosen for simple local recording without an H.264 encoder dependency; files can be large. The recording loop samples the latest frame at 30 FPS, repeating frames if necessary; under load actual recording throughput can be lower and playback duration may differ from wall time. All timestamps are UTC. Incomplete .partial.avi files after power loss may require recovery and are not automatically deleted. Storage cleanup deletes oldest completed videos or detection groups when data exceeds 40 decimal GB or free disk falls below 5 decimal GB. Back up important files. No GPS or network. The COCO model is not trained specifically for litter. Two-second image sampling may omit short events; continuous video is retained for review.
+## Setup and startup
 
-After manual testing:
+Create or use the existing `.venv` and install the Python dependencies:
 
-    bash install_service.sh
-    sudo systemctl status roadside-ai
-    journalctl -u roadside-ai -f
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
 
-Stop service before manual camera tests: sudo systemctl stop roadside-ai
-Restart: sudo systemctl start roadside-ai
-Disable autostart: sudo systemctl disable --now roadside-ai
-Shutdown safely: sudo poweroff
+Place the NCNN model selected by `image_size` in `config.yaml` at
+`model/yolo11n_<image_size>_ncnn_model/`. Configure the camera, image size,
+confidence and save interval in `config.yaml`. Stop any other program using the
+camera before starting.
 
-The application has not been tested on your Pi. Verify combined FPS, video playback, disk usage and temperature before field use.
+The installer fetches the [official YOLOv9 v0.1 runtime](https://github.com/WongKinYiu/yolov9/tree/v0.1)
+into `model/yolov9/` once and installs its Python dependencies for the
+roadside detector. It keeps the runtime locally for later service starts. The
+upstream runtime is GPL-3.0-licensed. To use roadside detection, also place
+`littercam-yolov9c.pt` at `model/littercam-yolov9c.pt`; the general detector
+works without this checkpoint. Only use a roadside `.pt` checkpoint you trust:
+PyTorch loads its serialized model object to run detection.
+
+```bash
+cd ~/roadside-ai
+bash install_service.sh
+sudo systemctl status roadside-ai
+journalctl -u roadside-ai -f
+```
+
+The installer replaces the previous `roadside-ai` service definition, enables
+it at boot and restarts it. To stop or restart it:
+
+```bash
+sudo systemctl stop roadside-ai
+sudo systemctl restart roadside-ai
+```
+
+To disable automatic startup: `sudo systemctl disable --now roadside-ai`.
+For a manual run, stop the service first and run
+`.venv/bin/python -u run_with_server.py`. Press Ctrl+C to stop.
+
+## View the live preview on iPhone
+
+1. Connect the iPhone and Raspberry Pi to the same Wi-Fi network.
+2. On the Pi, run `hostname -I` to find its local IP address.
+3. Open Safari on the iPhone and enter `http://<pi-ip-address>:8081/`.
+   For example, if the Pi's address is `192.168.68.81`, open
+   `http://192.168.68.81:8081/`.
+
+The live preview includes detection labels and GPS status. Saving is off by
+default, with **Stop** highlighted. Tap **Start** to save detected-object
+images and CSV entries; tap **Stop** to stop saving. The highlighted button
+shows the current state and the active batch folder. Every new Start after
+Stop creates a new `detections/batch_YYYY_MM_DD_HH_MM_SS` folder; that session's
+images and CSV are saved together there. Detections before you tap **Start**
+are not saved.
+The detector selector defaults to **General Object Detection**. Choose
+**Roadside Detection** to load the roadside checkpoint; switching models may
+take a few seconds.
+If the page does not open, check the service with
+`sudo systemctl status roadside-ai`, confirm both devices are on the same
+network, and verify the Pi's current IP address.
+
+## iPhone GPS
+
+For GPS, configure an iPhone app to send NMEA RMC sentences over TCP to the Pi
+on port `11123`. GPS is optional; the service saves detections without it.
+Only fixes within two seconds of the frame time are matched.
+
+**Security:** The preview and GPS listeners bind to all interfaces and have no
+authentication or encryption. Use only on a trusted network; do not expose
+these ports to the internet.
+
+## Output and limitations
+
+Each run of the standalone `roadside_ai.py` recorder creates a
+`data/batch_YYYY_MM_DD_HH_MM_SS` folder for its video segments, original and
+annotated pictures, and metadata. The live demo and benchmark tools also create
+a new batch folder for their generated pictures.
+
+To render a video from saved pictures, explicitly select one or more batch
+folders. The video is saved in the first selected folder by default; use
+`--output-folder` to choose another existing folder:
+
+```bash
+.venv/bin/python render_google_map_video.py \
+  --batch-folder detections/batch_2026_12_15_20_00_00 \
+  --batch-folder detections/batch_2026_12_15_21_00_00 \
+  --output-folder detections/batch_2026_12_15_20_00_00
+```
+
+All displayed and saved timestamps use fixed EST (UTC-05:00), including batch
+folder names, media filenames, CSV, and metadata. UTC is used internally to
+match camera frames with GPS fixes. Matched GPS coordinates are included when
+available. Files are not automatically deleted; monitor disk usage and back up
+anything important.
+
+General Object Detection uses a COCO model and is not trained specifically
+for litter. Roadside Detection uses the separate `littercam-yolov9c.pt`
+checkpoint. Short events can be missed between saved images, and camera and
+AI throughput depend on hardware. Check the preview and logs before field use.

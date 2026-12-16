@@ -8,15 +8,19 @@ import logging
 import shutil
 import json
 from pathlib import Path
-from datetime import datetime, timezone
 from ultralytics import YOLO
+from roadside_time import create_batch_directory, est_from_timestamp, est_time_tuple
 
 ROOT = Path(__file__).resolve().parent
 C = yaml.safe_load((ROOT / 'config.yaml').read_text())
-DATA = ROOT / 'data'
-for name in ('videos', 'detections/original', 'detections/annotated', 'metadata'):
-    (DATA / name).mkdir(parents=True, exist_ok=True)
-logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+DATA_ROOT = ROOT / 'data'
+DATA = None
+logging.Formatter.converter = staticmethod(est_time_tuple)
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s %(levelname)s %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S EST',
+)
 stop = threading.Event()
 lock = threading.Lock()
 latest = None
@@ -26,7 +30,7 @@ errors = []
 active_video = None
 
 def stamp(t):
-    return datetime.fromtimestamp(t, timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ')
+    return est_from_timestamp(t).strftime('%Y%m%dT%H%M%S_%fEST')
 
 def shutdown(*_):
     stop.set()
@@ -107,7 +111,7 @@ def record():
 
 def detect():
     size = C['image_size']
-    model_path = ROOT / f'yolo11n_{size}_ncnn_model'
+    model_path = ROOT / 'model' / f'yolo11n_{size}_ncnn_model'
     if not model_path.is_dir(): raise RuntimeError(f'Model missing: {model_path}')
     model = YOLO(str(model_path),task='detect')
     last_id = -1
@@ -138,7 +142,7 @@ def detect():
             cv2.putText(marked,f"{obj['class']} {obj['confidence']:.2f}",(x1,max(15,y1-5)),cv2.FONT_HERSHEY_SIMPLEX,.55,(0,255,0),2)
         if not cv2.imwrite(str(original),frame) or not cv2.imwrite(str(annotated),marked): raise RuntimeError('Detection image write failed')
         tmp = meta.with_suffix('.tmp')
-        tmp.write_text(json.dumps({'timestamp_utc':datetime.fromtimestamp(ts,timezone.utc).isoformat(),'frame_id':last_id,'model':model_path.name,'objects':objects,'original':str(original.relative_to(DATA)),'annotated':str(annotated.relative_to(DATA))},indent=2))
+        tmp.write_text(json.dumps({'timestamp_est':est_from_timestamp(ts).isoformat(),'frame_id':last_id,'model':model_path.name,'objects':objects,'original':str(original.relative_to(DATA)),'annotated':str(annotated.relative_to(DATA))},indent=2))
         tmp.replace(meta)
         last_save = now
         logging.info('Saved detection %s: %s',key,[o['class'] for o in objects])
@@ -146,24 +150,39 @@ def detect():
 def cleanup():
     # Delete oldest completed video or complete detection group first.
     with lock: protected = active_video
-    files = [p for p in DATA.rglob('*') if p.is_file()]
+    files = [p for p in DATA_ROOT.rglob('*') if p.is_file()]
     total = sum(p.stat().st_size for p in files if p.exists())
     groups = []
-    for p in (DATA/'videos').glob('*.avi'):
+    for p in DATA_ROOT.rglob('*.avi'):
         if p != protected and '.partial.' not in p.name: groups.append((p.stat().st_mtime,[p]))
-    for p in (DATA/'metadata').glob('*.json'):
-        groups.append((p.stat().st_mtime,[p,DATA/'detections/original'/f'{p.stem}.jpg',DATA/'detections/annotated'/f'{p.stem}.jpg']))
+    for metadata_dir in DATA_ROOT.rglob('metadata'):
+        for p in metadata_dir.glob('*.json'):
+            detection_dir = metadata_dir.parent
+            if detection_dir.name != 'detections':
+                detection_dir = detection_dir/'detections'
+            groups.append((
+                p.stat().st_mtime,
+                [
+                    p,
+                    detection_dir/'original'/f'{p.stem}.jpg',
+                    detection_dir/'annotated'/f'{p.stem}.jpg',
+                ],
+            ))
     for _, group in sorted(groups,key=lambda x:x[0]):
-        if total <= C['max_data_gb']*1e9 and shutil.disk_usage(DATA).free >= C['min_free_gb']*1e9: break
+        if total <= C['max_data_gb']*1e9 and shutil.disk_usage(DATA_ROOT).free >= C['min_free_gb']*1e9: break
         for p in group:
             if p.exists():
                 total -= p.stat().st_size
                 p.unlink()
         logging.warning('Storage cleanup: %s',group[0].name)
-    if shutil.disk_usage(DATA).free < C['min_free_gb']*1e9:
+    if shutil.disk_usage(DATA_ROOT).free < C['min_free_gb']*1e9:
         raise RuntimeError('Insufficient free storage after cleanup')
 
 def main():
+    global DATA
+    DATA = create_batch_directory(DATA_ROOT)
+    for name in ('videos', 'detections/original', 'detections/annotated', 'metadata'):
+        (DATA / name).mkdir(parents=True, exist_ok=True)
     cleanup()
     threads = [threading.Thread(target=worker,args=(fn,),name=fn.__name__,daemon=True) for fn in (capture,record,detect)]
     for t in threads: t.start()

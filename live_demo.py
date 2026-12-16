@@ -2,15 +2,16 @@
 """Standalone local OpenCV demo. Stop roadside-ai before opening the camera."""
 import time
 from pathlib import Path
-from datetime import datetime
 import cv2
 import yaml
 from ultralytics import YOLO
+from roadside_time import create_batch_directory, est_now
 
 ROOT = Path(__file__).resolve().parent
+OUTPUT = create_batch_directory(ROOT / "data")
 C = yaml.safe_load((ROOT / 'config.yaml').read_text())
 size = int(C['image_size'])
-model = YOLO(str(ROOT / f'yolo11n_{size}_ncnn_model'), task='detect')
+model = YOLO(str(ROOT / 'model' / f'yolo11n_{size}_ncnn_model'), task='detect')
 window = 'Roadside AI | Live Demo'
 cap = cv2.VideoCapture(C['camera'], cv2.CAP_V4L2)
 try:
@@ -59,10 +60,9 @@ try:
         key = cv2.waitKey(1)&0xff
         if key in (ord('q'),27): break
         if key == ord('s'):
-            folder = ROOT/'data'/'demo'; folder.mkdir(parents=True,exist_ok=True)
-            stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+            stamp = est_now().strftime('%Y%m%d_%H%M%S_%fEST')
             for suffix,img in [('original',frame),('annotated',annotated),('dashboard',panel)]:
-                path = folder/f'{stamp}_{suffix}.jpg'
+                path = OUTPUT/f'{stamp}_{suffix}.jpg'
                 if not cv2.imwrite(str(path),img): print(f'Failed to save {path}')
                 else: print(f'Saved {path}')
         if cv2.getWindowProperty(window,cv2.WND_PROP_VISIBLE)<1: break

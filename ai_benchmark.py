@@ -3,27 +3,27 @@ import cv2
 import time
 import threading
 from pathlib import Path
-from datetime import datetime
 from ultralytics import YOLO
+from roadside_time import create_batch_directory, est_now
 
 # Configuration
+ROOT = Path(__file__).resolve().parent
 CAMERA = "/dev/video0"
 WIDTH = 1280
 HEIGHT = 800
 CAMERA_FPS = 100
 
 IMAGE_SIZE=320
-MODEL = f"yolo11n_{IMAGE_SIZE}_ncnn_model"
+MODEL = ROOT / "model" / f"yolo11n_{IMAGE_SIZE}_ncnn_model"
 IMAGE_SIZE = 320
 CONFIDENCE = 0.4
 SAVE_INTERVAL = 2.0
 
-OUTPUT = Path("detections")
-OUTPUT.mkdir(exist_ok=True)
+OUTPUT = create_batch_directory(ROOT / "detections")
 
 # Load AI model
 print("Loading YOLO NCNN model...")
-model = YOLO(MODEL, task="detect")
+model = YOLO(str(MODEL), task="detect")
 
 # Initialize camera
 cap = cv2.VideoCapture(CAMERA, cv2.CAP_V4L2)
@@ -108,9 +108,7 @@ try:
         # Save detected objects locally
         if detected > 0 and now - last_saved >= SAVE_INTERVAL:
 
-            timestamp = datetime.now().strftime(
-                "%Y%m%d_%H%M%S_%f"
-            )
+            timestamp = est_now().strftime("%Y%m%d_%H%M%S_%fEST")
 
             filename = OUTPUT / f"{timestamp}.jpg"
             annotated = result.plot()

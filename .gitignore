@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+data/
+detections/
+*.avi
+*.mp4
+*.pt
+/yolo*_ncnn_model/
+/model/yolov9/
+.env
