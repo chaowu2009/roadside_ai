@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -17,9 +18,10 @@ import numpy as np
 from roadside_time import parse_est
 
 ROOT = Path(__file__).resolve().parent
-ZOOM = 19
+ZOOM = 16
 SIZE = 340
 MAP_X, MAP_Y = 920, 135
+MAP_RECENTER_DISTANCE = 110
 
 
 def load_key():
@@ -36,6 +38,17 @@ def load_key():
     return key
 
 
+def capture_time(row):
+    for column in ("capture_time_est", "capture_time_utc"):
+        value = row.get(column)
+        if value and value.strip():
+            try:
+                return parse_est(value.strip())
+            except ValueError:
+                continue
+    raise ValueError("missing or invalid capture timestamp")
+
+
 def read_records(batch_folders):
     rows = []
     for batch_folder in batch_folders:
@@ -43,17 +56,47 @@ def read_records(batch_folders):
         if not csv_path.is_file():
             raise SystemExit(f"Missing detection CSV: {csv_path}")
         with csv_path.open(newline="", encoding="utf-8") as file:
-            for row in csv.DictReader(file):
+            reader = csv.DictReader(file)
+            for row in reader:
+                if None in row or any(
+                    "\x00" in value for value in row.values() if isinstance(value, str)
+                ):
+                    print(f"Skipping corrupt CSV record at {csv_path}:{reader.line_num}.",
+                          file=sys.stderr)
+                    continue
+                try:
+                    capture_time(row)
+                except ValueError as error:
+                    print(f"Skipping {csv_path}:{reader.line_num}: {error}.",
+                          file=sys.stderr)
+                    continue
+                if not row.get("picture") or not row["picture"].strip():
+                    print(f"Skipping {csv_path}:{reader.line_num}: missing picture filename.",
+                          file=sys.stderr)
+                    continue
                 row["_batch_folder"] = str(batch_folder)
                 rows.append(row)
     if not rows:
         raise SystemExit("No picture records found in the selected folders.")
-    return sorted(
-        rows,
-        key=lambda row: parse_est(
-            row.get("capture_time_est") or row["capture_time_utc"]
-        ),
-    )
+    return sorted(rows, key=capture_time)
+
+
+def check_photos(rows):
+    usable = []
+    for row in rows:
+        photo_path = Path(row["_batch_folder"]) / row["picture"]
+        if not photo_path.is_file():
+            raise SystemExit(f"Missing photo: {photo_path}")
+        if photo_path.stat().st_size == 0:
+            print(f"Skipping empty photo: {photo_path}", file=sys.stderr)
+            continue
+        if cv2.imread(str(photo_path)) is None:
+            print(f"Skipping unreadable photo: {photo_path}", file=sys.stderr)
+            continue
+        usable.append(row)
+    if not usable:
+        raise SystemExit("No readable picture files found in the selected folders.")
+    return usable
 
 
 def gps_point(row):
@@ -98,9 +141,7 @@ def label(canvas, value, x, y, size=0.56, color=(230, 235, 240)):
                 size, color, 1, cv2.LINE_AA)
 
 
-def render_frames(rows, street_map, center, directory):
-    if center is not None:
-        center_x, center_y = world_pixel(center)
+def render_frames(rows, street_map, center, directory, map_provider=None):
     track = []
     last_fix = None
 
@@ -124,23 +165,30 @@ def render_frames(rows, street_map, center, directory):
         if fix is not None:
             last_fix = fix
             x, y = world_pixel(fix)
-            track.append((round(SIZE / 2 + x - center_x),
-                          round(SIZE / 2 + y - center_y)))
+            track.append((x, y))
+            if map_provider is not None and center is not None:
+                center_x, center_y = world_pixel(center)
+                if max(abs(x - center_x), abs(y - center_y)) > MAP_RECENTER_DISTANCE:
+                    street_map = map_provider(fix)
+                    center = fix
             status, color = "GPS matched", (100, 230, 145)
         elif last_fix is not None:
             status = "Last known location"
 
         if street_map is not None:
+            center_x, center_y = world_pixel(center)
             inset = canvas[MAP_Y:MAP_Y + SIZE, MAP_X:MAP_X + SIZE]
             inset[:] = street_map
             # Reserve the bottom edge for the supplied map attribution.
             overlay = inset[:-32].copy()
-            if len(track) > 1:
-                cv2.polylines(overlay, [np.asarray(track, dtype=np.int32)], False,
+            points = [(round(SIZE / 2 + x - center_x),
+                       round(SIZE / 2 + y - center_y)) for x, y in track]
+            if len(points) > 1:
+                cv2.polylines(overlay, [np.asarray(points, dtype=np.int32)], False,
                               (45, 120, 40), 2, cv2.LINE_AA)
-            if track:
-                cv2.circle(overlay, track[-1], 8, (30, 35, 40), -1, cv2.LINE_AA)
-                cv2.circle(overlay, track[-1], 6, color, -1, cv2.LINE_AA)
+            if points:
+                cv2.circle(overlay, points[-1], 8, (30, 35, 40), -1, cv2.LINE_AA)
+                cv2.circle(overlay, points[-1], 6, color, -1, cv2.LINE_AA)
             inset[:-32] = overlay
 
         label(canvas, "Vehicle location", MAP_X, 55, 0.85)
@@ -148,9 +196,7 @@ def render_frames(rows, street_map, center, directory):
         label(canvas, status, MAP_X, 515, color=color)
         if last_fix is not None:
             label(canvas, f"{last_fix[0]:.6f}, {last_fix[1]:.6f}", MAP_X, 545)
-        timestamp = parse_est(
-            row.get("capture_time_est") or row["capture_time_utc"]
-        ).strftime("%Y-%m-%d %H:%M:%S EST")
+        timestamp = capture_time(row).strftime("%Y-%m-%d %H:%M:%S EST")
         label(canvas, f"{timestamp}   |   Photo {index + 1}/{len(rows)}", 20, 578)
         if not cv2.imwrite(str(directory / f"{index:04d}.png"), canvas):
             raise SystemExit(f"Could not write frame {index + 1}.")
@@ -165,12 +211,12 @@ def main():
         type=Path,
         action="append",
         required=True,
-        help="Batch folder containing live_detections.csv and its pictures; repeat to combine folders.",
+        help="Batch folder containing live_detections.csv and its pictures; repeat to combine folders (the last names the video).",
     )
     parser.add_argument(
         "--output-folder",
         type=Path,
-        help="Folder for the generated video (defaults to the first selected batch).",
+        help="Folder for the generated video (defaults to the first selected batch); an existing video is overwritten.",
     )
     args = parser.parse_args()
     batch_folders = [folder.expanduser().resolve() for folder in args.batch_folder]
@@ -184,32 +230,29 @@ def main():
     )
     if not output_folder.is_dir():
         raise SystemExit(f"Output folder does not exist: {output_folder}")
-    output = output_folder / "roadside-video-with-google-map.mp4"
-    if output.exists():
-        raise SystemExit(f"Output already exists: {output}")
+    output = output_folder / f"{batch_folders[-1].name}.mp4"
 
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise SystemExit("Install FFmpeg with: sudo apt install ffmpeg")
 
-    rows = read_records(batch_folders)
-    for row in rows:
-        photo_path = Path(row["_batch_folder"]) / row["picture"]
-        if not photo_path.is_file():
-            raise SystemExit(f"Missing photo: {photo_path}")
+    rows = check_photos(read_records(batch_folders))
     fixes = [point for row in rows if (point := gps_point(row)) is not None]
     center = None
     street_map = None
+    map_provider = None
     if fixes:
-        center = (
-            sum(lat for lat, _ in fixes) / len(fixes),
-            sum(lon for _, lon in fixes) / len(fixes),
-        )
-        street_map = fetch_map(center, load_key())
+        center = fixes[0]
+        key = load_key()
+
+        def map_provider(point):
+            return fetch_map(point, key)
+
+        street_map = map_provider(center)
 
     with tempfile.TemporaryDirectory(prefix="roadside-map-", dir=output_folder) as temp:
         directory = Path(temp)
-        render_frames(rows, street_map, center, directory)
+        render_frames(rows, street_map, center, directory, map_provider)
         video = directory / "render.mp4"
         subprocess.run([
             ffmpeg, "-hide_banner", "-loglevel", "error",
@@ -217,7 +260,7 @@ def main():
             "-vf", "fps=30", "-c:v", "libx264", "-pix_fmt", "yuv420p",
             "-movflags", "+faststart", str(video),
         ], check=True)
-        output.hardlink_to(video)
+        video.replace(output)
 
     print(
         f"Created {output} from {len(rows)} photos across "

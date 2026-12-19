@@ -85,9 +85,16 @@ a new batch folder for their generated pictures.
 
 To render a video from saved pictures, explicitly select one or more batch
 folders. The video is saved in the first selected folder by default; use
-`--output-folder` to choose another existing folder. When GPS fixes are
+`--output-folder` to choose another existing folder. The MP4 is saved directly
+in that output folder and named after the last selected batch folder (for
+example, `batch_2026_12_15_21_00_00.mp4` below). An existing video is
+overwritten only after the new video renders successfully. When GPS fixes are
 available, the video includes a map and requires a Google Maps API key in
-`.env`. Without GPS fixes, the video is created without a map or API key:
+`.env`. Without GPS fixes, the video is created without a map or API key.
+The map follows the vehicle and requests a new map when it moves away from
+the current center; a longer route may make more Google Maps API requests.
+Corrupt CSV records and empty or unreadable picture files are skipped with
+warnings; missing picture files still stop rendering:
 
 ```bash
 .venv/bin/python render_google_map_video.py \
